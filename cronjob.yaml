@@ -59,13 +59,23 @@ spec:
             #       name: azure-storage-secrets
             #       key: gen2-connection-string
 
+            # 엔터프라이즈 설정 (선택사항)
+            - name: CONCURRENCY
+              value: "5"  # 동시 처리 파일 수
+            - name: MAX_RETRIES
+              value: "3"  # 최대 재시도 횟수
+            - name: CHUNK_SIZE
+              value: "4"  # 청크 크기 (MB)
+            - name: CIRCUIT_BREAKER_THRESHOLD
+              value: "10"  # 연속 실패 임계값
+
             resources:
               requests:
-                memory: "128Mi"
-                cpu: "100m"
-              limits:
-                memory: "256Mi"
+                memory: "256Mi"  # 스트리밍 방식이지만 여유 있게
                 cpu: "200m"
+              limits:
+                memory: "512Mi"  # 대용량 파일 처리 대비
+                cpu: "500m"
 ---
 apiVersion: v1
 kind: ServiceAccount
