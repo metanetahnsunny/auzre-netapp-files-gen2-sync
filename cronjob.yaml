@@ -15,6 +15,7 @@ spec:
         metadata:
           labels:
             app: azure-log-sync
+            azure.workload.identity/use: "true"
         spec:
           restartPolicy: OnFailure
           serviceAccountName: azure-log-sync-sa
@@ -39,21 +40,24 @@ spec:
             - name: AZURE_GEN2_TARGET_PATH
               value: "logs"
 
-            # 인증 방식 (managed-identity 또는 connection-string)
-            - name: AUTH_METHOD
-              value: "connection-string"
-
-            # Connection String을 사용할 경우 (Secret에서 가져오기)
+            # 인증 설정
+            # Azure Files: Connection String (MI 지원 제한)
             - name: AZURE_FILES_CONNECTION_STRING
               valueFrom:
                 secretKeyRef:
                   name: azure-storage-secrets
                   key: files-connection-string
-            - name: AZURE_GEN2_CONNECTION_STRING
-              valueFrom:
-                secretKeyRef:
-                  name: azure-storage-secrets
-                  key: gen2-connection-string
+
+            # Gen2: Managed Identity 사용 (기본값 true)
+            - name: GEN2_USE_MANAGED_IDENTITY
+              value: "true"
+
+            # Gen2 Connection String (MI 실패 시 대체용)
+            # - name: AZURE_GEN2_CONNECTION_STRING
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: azure-storage-secrets
+            #       key: gen2-connection-string
 
             resources:
               requests:

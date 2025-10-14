@@ -14,37 +14,38 @@ const config = {
   gen2FileSystem: process.env.AZURE_GEN2_FILESYSTEM_NAME,
   gen2TargetPath: process.env.AZURE_GEN2_TARGET_PATH || 'logs',
 
-  // 인증 방식 (managed-identity 또는 connection-string)
-  authMethod: process.env.AUTH_METHOD || 'managed-identity',
-
-  // Connection String 방식을 사용할 경우
+  // Azure Files는 항상 Connection String 사용 (MI 지원 제한)
   filesConnectionString: process.env.AZURE_FILES_CONNECTION_STRING,
+
+  // Gen2는 Managed Identity 우선 사용
+  gen2UseManagedIdentity: process.env.GEN2_USE_MANAGED_IDENTITY !== 'false',
   gen2ConnectionString: process.env.AZURE_GEN2_CONNECTION_STRING,
 };
 
 /**
- * Azure Files 클라이언트 생성
+ * Azure Files 클라이언트 생성 (항상 Connection String 사용)
  */
 function createFilesClient() {
-  if (config.authMethod === 'connection-string' && config.filesConnectionString) {
-    return ShareServiceClient.fromConnectionString(config.filesConnectionString);
-  } else {
-    const credential = new DefaultAzureCredential();
-    const accountUrl = `https://${config.filesStorageAccount}.file.core.windows.net`;
-    return new ShareServiceClient(accountUrl, credential);
+  if (!config.filesConnectionString) {
+    throw new Error('AZURE_FILES_CONNECTION_STRING 환경 변수가 필요합니다.');
   }
+  return ShareServiceClient.fromConnectionString(config.filesConnectionString);
 }
 
 /**
- * Azure Data Lake Gen2 클라이언트 생성
+ * Azure Data Lake Gen2 클라이언트 생성 (Managed Identity 우선)
  */
 function createGen2Client() {
-  if (config.authMethod === 'connection-string' && config.gen2ConnectionString) {
-    return DataLakeServiceClient.fromConnectionString(config.gen2ConnectionString);
-  } else {
+  if (config.gen2UseManagedIdentity) {
+    console.log('Gen2: Managed Identity 사용');
     const credential = new DefaultAzureCredential();
     const accountUrl = `https://${config.gen2StorageAccount}.dfs.core.windows.net`;
     return new DataLakeServiceClient(accountUrl, credential);
+  } else if (config.gen2ConnectionString) {
+    console.log('Gen2: Connection String 사용');
+    return DataLakeServiceClient.fromConnectionString(config.gen2ConnectionString);
+  } else {
+    throw new Error('Gen2 인증 설정이 필요합니다.');
   }
 }
 
@@ -184,10 +185,11 @@ async function syncLogs() {
     filesAccount: config.filesStorageAccount,
     filesShare: config.filesShareName,
     filesDirectory: config.filesDirectory || '(root)',
+    filesAuth: 'Connection String',
     gen2Account: config.gen2StorageAccount,
     gen2FileSystem: config.gen2FileSystem,
     gen2TargetPath: config.gen2TargetPath,
-    authMethod: config.authMethod,
+    gen2Auth: config.gen2UseManagedIdentity ? 'Managed Identity' : 'Connection String',
   });
 
   try {
