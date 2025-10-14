@@ -1,0 +1,74 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: azure-log-sync
+  namespace: default
+spec:
+  # 10분마다 실행 (*/10 * * * *)
+  schedule: "*/10 * * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: azure-log-sync
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: azure-log-sync-sa
+          containers:
+          - name: log-sync
+            image: ldapacr.azurecr.io/azure-log-sync:latest
+            imagePullPolicy: Always
+            env:
+            # Azure Files 설정
+            - name: AZURE_FILES_ACCOUNT_NAME
+              value: "stlogfiles1760422930"
+            - name: AZURE_FILES_SHARE_NAME
+              value: "logs"
+            - name: AZURE_FILES_DIRECTORY
+              value: ""  # 루트 디렉토리, 하위 경로를 사용하려면 "path/to/logs" 형식으로 지정
+
+            # Azure Data Lake Gen2 설정
+            - name: AZURE_GEN2_ACCOUNT_NAME
+              value: "stloggen21760423208"
+            - name: AZURE_GEN2_FILESYSTEM_NAME
+              value: "processed-logs"
+            - name: AZURE_GEN2_TARGET_PATH
+              value: "logs"
+
+            # 인증 방식 (managed-identity 또는 connection-string)
+            - name: AUTH_METHOD
+              value: "connection-string"
+
+            # Connection String을 사용할 경우 (Secret에서 가져오기)
+            - name: AZURE_FILES_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef:
+                  name: azure-storage-secrets
+                  key: files-connection-string
+            - name: AZURE_GEN2_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef:
+                  name: azure-storage-secrets
+                  key: gen2-connection-string
+
+            resources:
+              requests:
+                memory: "128Mi"
+                cpu: "100m"
+              limits:
+                memory: "256Mi"
+                cpu: "200m"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: azure-log-sync-sa
+  namespace: default
+  annotations:
+    azure.workload.identity/client-id: "31a058d6-db92-493f-af55-83f9ecff706d"
+  labels:
+    azure.workload.identity/use: "true"

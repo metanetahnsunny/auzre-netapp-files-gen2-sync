@@ -1,0 +1,18 @@
+{
+  "name": "azure-log-sync",
+  "version": "1.0.0",
+  "description": "Sync log files from Azure Files to Azure Data Lake Storage Gen2",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": ["azure", "files", "storage", "sync", "logs"],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@azure/storage-file-share": "^12.18.0",
+    "@azure/storage-file-datalake": "^12.17.0",
+    "@azure/identity": "^4.0.0"
+  }
+}
