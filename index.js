@@ -1,3 +1,6 @@
+// .env 파일 로드 (로컬 실행 시)
+require('dotenv').config();
+
 const { ShareServiceClient } = require('@azure/storage-file-share');
 const { DataLakeServiceClient } = require('@azure/storage-file-datalake');
 const { DefaultAzureCredential } = require('@azure/identity');

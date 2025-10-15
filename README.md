@@ -1,42 +1,114 @@
-# Azure Log Sync
+# Azure Log Sync (v2.0.0)
 
-Azure Files에서 Azure Data Lake Storage Gen2로 로그 파일을 동기화하는 Node.js 애플리케이션입니다.
+Azure Files에서 Azure Data Lake Storage Gen2로 로그 파일을 동기화하는 엔터프라이즈급 Node.js 애플리케이션입니다.
 
-## 기능
+## 주요 기능
 
-- Azure Files에서 파일 목록 조회
-- Azure Data Lake Storage Gen2에서 파일 목록 조회
-- Gen2에 없는 새로운 파일만 동기화
-- AKS CronJob으로 10분마다 자동 실행
+### 핵심 기능
+- ✅ Azure Files에서 파일 목록 조회
+- ✅ Azure Data Lake Storage Gen2에서 파일 목록 조회
+- ✅ Gen2에 없는 새로운 파일만 동기화 (증분 동기화)
+- ✅ AKS CronJob으로 10분마다 자동 실행
+
+### 엔터프라이즈 기능 (v2.0.0)
+- 🚀 **메모리 효율적 스트리밍**: 4MB 청크 단위 처리로 대용량 파일 안전 처리
+- ⚡ **병렬 처리**: 최대 5개 파일 동시 처리 (속도 5배 향상)
+- 🔄 **재시도 로직**: 지수 백오프를 사용한 자동 재시도 (최대 3회)
+- 📊 **구조화된 JSON 로깅**: 로그 집계 도구와 쉽게 통합
+- 🛡️ **Circuit Breaker**: 연속 실패 시 자동 중단으로 리소스 보호
+- 📈 **진행률 추적**: 실시간 처리 상태 및 상세 통계
 
 ## 요구사항
 
-- Node.js 18+
+- Node.js 20+ (로컬 실행 시)
 - Azure Storage Account (Files)
-- Azure Storage Account (Gen2)
-- Azure Kubernetes Service (AKS)
-- Azure Container Registry (ACR)
+- Azure Storage Account (Gen2, hierarchical namespace 활성화)
+- Azure Kubernetes Service (AKS) - Kubernetes 배포 시
+- Azure Container Registry (ACR) - Kubernetes 배포 시
 
-## 설치 및 배포
+## 빠른 시작 (로컬 실행)
 
-### 1. 로컬 테스트
+### 1. 저장소 클론 및 의존성 설치
 
 ```bash
+# 저장소 클론
+git clone https://github.com/metanetahnsunny/Sync-Azure-File-to-Gen2.git
+cd Sync-Azure-File-to-Gen2
+
 # 의존성 설치
 npm install
+```
 
-# 환경 변수 설정
-export AZURE_FILES_ACCOUNT_NAME="your-files-account"
-export AZURE_FILES_SHARE_NAME="logs"
-export AZURE_FILES_DIRECTORY=""
-export AZURE_GEN2_ACCOUNT_NAME="your-gen2-account"
-export AZURE_GEN2_FILESYSTEM_NAME="logs"
-export AZURE_GEN2_TARGET_PATH="logs"
-export AUTH_METHOD="managed-identity"
+### 2. 환경 변수 설정
 
-# 실행
+```bash
+# .env.example을 .env로 복사
+cp .env.example .env
+
+# .env 파일을 편집하여 실제 값으로 변경
+nano .env  # 또는 원하는 에디터 사용
+```
+
+**.env 파일 예시**:
+```bash
+# Azure Files 설정 (소스)
+AZURE_FILES_ACCOUNT_NAME=mystorageaccount
+AZURE_FILES_SHARE_NAME=logs
+AZURE_FILES_DIRECTORY=
+AZURE_FILES_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=mystorageaccount;AccountKey=xxxxx;EndpointSuffix=core.windows.net
+
+# Azure Data Lake Gen2 설정 (대상)
+AZURE_GEN2_ACCOUNT_NAME=mygen2account
+AZURE_GEN2_FILESYSTEM_NAME=processed-logs
+AZURE_GEN2_TARGET_PATH=logs
+
+# 로컬 실행 시 Connection String 사용
+GEN2_USE_MANAGED_IDENTITY=false
+AZURE_GEN2_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=mygen2account;AccountKey=xxxxx;EndpointSuffix=core.windows.net
+
+# 엔터프라이즈 설정 (선택사항, 기본값 사용 가능)
+CONCURRENCY=5
+MAX_RETRIES=3
+CHUNK_SIZE=4
+CIRCUIT_BREAKER_THRESHOLD=10
+```
+
+### 3. 실행
+
+```bash
+# 동기화 실행
 node index.js
 ```
+
+**출력 예시**:
+```json
+{"timestamp":"2025-10-14T17:24:43.193Z","level":"info","message":"Sync job started","config":{"concurrency":5,"maxRetries":3,"chunkSize":"4MB"}}
+{"timestamp":"2025-10-14T17:24:44.116Z","level":"info","message":"Sync job statistics","totalFiles":1,"successCount":1,"failCount":0,"totalMB":"0.01","durationSeconds":"0.92","throughputMBps":"0.01"}
+```
+
+## Connection String 가져오기
+
+### Azure Portal 사용
+1. Azure Portal에서 Storage Account로 이동
+2. **Security + networking** → **Access keys** 클릭
+3. **Connection string** 값 복사
+
+### Azure CLI 사용
+```bash
+# Azure Files Connection String
+az storage account show-connection-string \
+  --name <FILES_STORAGE_ACCOUNT> \
+  --resource-group <RESOURCE_GROUP> \
+  --query connectionString -o tsv
+
+# Gen2 Connection String
+az storage account show-connection-string \
+  --name <GEN2_STORAGE_ACCOUNT> \
+  --resource-group <RESOURCE_GROUP> \
+  --query connectionString -o tsv
+```
+
+## Kubernetes 배포
 
 ### 2. Docker 이미지 빌드 및 푸시
 
@@ -151,21 +223,36 @@ kubectl create secret generic azure-storage-secrets \
 
 `cronjob.yaml`의 주석 처리된 환경 변수 부분의 주석을 해제하고, `AUTH_METHOD`를 `connection-string`으로 변경하세요.
 
-## 환경 변수
+## 환경 변수 레퍼런스
 
-| 변수명 | 설명 | 필수 | 기본값 |
-|--------|------|------|--------|
-| `AZURE_FILES_ACCOUNT_NAME` | Azure Files Storage Account 이름 | O | - |
-| `AZURE_FILES_SHARE_NAME` | Azure Files Share 이름 | O | - |
-| `AZURE_FILES_DIRECTORY` | Azure Files 내 디렉토리 경로 | X | "" (루트) |
-| `AZURE_GEN2_ACCOUNT_NAME` | Gen2 Storage Account 이름 | O | - |
-| `AZURE_GEN2_FILESYSTEM_NAME` | Gen2 파일시스템(컨테이너) 이름 | O | - |
-| `AZURE_GEN2_TARGET_PATH` | Gen2 내 대상 경로 | X | "logs" |
-| `AUTH_METHOD` | 인증 방식 (managed-identity/connection-string) | X | "managed-identity" |
-| `AZURE_FILES_CONNECTION_STRING` | Azure Files 연결 문자열 | △ | - |
-| `AZURE_GEN2_CONNECTION_STRING` | Gen2 연결 문자열 | △ | - |
+### 필수 변수
 
-△ `AUTH_METHOD`가 `connection-string`일 때 필수
+| 변수명 | 설명 | 예시 |
+|--------|------|------|
+| `AZURE_FILES_ACCOUNT_NAME` | Azure Files Storage Account 이름 | `mystorageaccount` |
+| `AZURE_FILES_SHARE_NAME` | Azure Files Share 이름 | `logs` |
+| `AZURE_FILES_CONNECTION_STRING` | Azure Files 연결 문자열 | `DefaultEndpointsProtocol=https;...` |
+| `AZURE_GEN2_ACCOUNT_NAME` | Gen2 Storage Account 이름 | `mygen2account` |
+| `AZURE_GEN2_FILESYSTEM_NAME` | Gen2 파일시스템(컨테이너) 이름 | `processed-logs` |
+
+### 인증 관련 변수
+
+| 변수명 | 설명 | 기본값 |
+|--------|------|--------|
+| `GEN2_USE_MANAGED_IDENTITY` | Gen2에 Managed Identity 사용 여부 | `false` (로컬), `true` (K8s) |
+| `AZURE_GEN2_CONNECTION_STRING` | Gen2 연결 문자열 (MI 미사용 시 필수) | - |
+
+### 선택 변수
+
+| 변수명 | 설명 | 기본값 |
+|--------|------|--------|
+| `AZURE_FILES_DIRECTORY` | Azure Files 내 디렉토리 경로 | `""` (루트) |
+| `AZURE_GEN2_TARGET_PATH` | Gen2 내 대상 경로 | `logs` |
+| `CONCURRENCY` | 동시 처리 파일 수 | `5` |
+| `MAX_RETRIES` | 최대 재시도 횟수 | `3` |
+| `INITIAL_RETRY_DELAY` | 초기 재시도 지연 (ms) | `1000` |
+| `CHUNK_SIZE` | 청크 크기 (MB) | `4` |
+| `CIRCUIT_BREAKER_THRESHOLD` | 연속 실패 임계값 | `10` |
 
 ## 동작 방식
 
