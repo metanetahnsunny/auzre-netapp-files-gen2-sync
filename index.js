@@ -1,36 +1,32 @@
 // .env 파일 로드 (로컬 실행 시)
 require('dotenv').config();
 
-const { ShareServiceClient } = require('@azure/storage-file-share');
+const fs = require('fs').promises;
+const path = require('path');
 const { DataLakeServiceClient } = require('@azure/storage-file-datalake');
 const { DefaultAzureCredential } = require('@azure/identity');
 const pLimit = require('p-limit');
 
 // 환경 변수에서 설정 값 가져오기
 const config = {
-  // Azure Files 설정
-  filesStorageAccount: process.env.AZURE_FILES_ACCOUNT_NAME,
-  filesShareName: process.env.AZURE_FILES_SHARE_NAME,
-  filesDirectory: process.env.AZURE_FILES_DIRECTORY || '', // 빈 문자열은 루트 디렉토리
+  // NetApp Files 설정 (Pod에 마운트된 경로)
+  netappMountPath: process.env.NETAPP_MOUNT_PATH || '/mnt/netapp-logs',
 
   // Azure Data Lake Gen2 설정
   gen2StorageAccount: process.env.AZURE_GEN2_ACCOUNT_NAME,
   gen2FileSystem: process.env.AZURE_GEN2_FILESYSTEM_NAME,
   gen2TargetPath: process.env.AZURE_GEN2_TARGET_PATH || 'logs',
 
-  // Azure Files는 항상 Connection String 사용 (MI 지원 제한)
-  filesConnectionString: process.env.AZURE_FILES_CONNECTION_STRING,
-
   // Gen2는 Managed Identity 우선 사용
   gen2UseManagedIdentity: process.env.GEN2_USE_MANAGED_IDENTITY !== 'false',
   gen2ConnectionString: process.env.AZURE_GEN2_CONNECTION_STRING,
 
   // 엔터프라이즈 설정
-  concurrency: parseInt(process.env.CONCURRENCY || '5', 10), // 동시 처리 파일 수
-  maxRetries: parseInt(process.env.MAX_RETRIES || '3', 10), // 최대 재시도 횟수
-  initialRetryDelay: parseInt(process.env.INITIAL_RETRY_DELAY || '1000', 10), // 초기 재시도 지연 (ms)
-  chunkSize: parseInt(process.env.CHUNK_SIZE || '4', 10) * 1024 * 1024, // 청크 크기 (MB -> bytes)
-  circuitBreakerThreshold: parseInt(process.env.CIRCUIT_BREAKER_THRESHOLD || '10', 10), // 연속 실패 임계값
+  concurrency: parseInt(process.env.CONCURRENCY || '5', 10),
+  maxRetries: parseInt(process.env.MAX_RETRIES || '3', 10),
+  initialRetryDelay: parseInt(process.env.INITIAL_RETRY_DELAY || '1000', 10),
+  chunkSize: parseInt(process.env.CHUNK_SIZE || '4', 10) * 1024 * 1024,
+  circuitBreakerThreshold: parseInt(process.env.CIRCUIT_BREAKER_THRESHOLD || '10', 10),
 };
 
 // 통계 추적
@@ -126,16 +122,6 @@ function sleep(ms) {
 }
 
 /**
- * Azure Files 클라이언트 생성 (항상 Connection String 사용)
- */
-function createFilesClient() {
-  if (!config.filesConnectionString) {
-    throw new Error('AZURE_FILES_CONNECTION_STRING 환경 변수가 필요합니다.');
-  }
-  return ShareServiceClient.fromConnectionString(config.filesConnectionString);
-}
-
-/**
  * Azure Data Lake Gen2 클라이언트 생성 (Managed Identity 우선)
  */
 function createGen2Client() {
@@ -153,40 +139,59 @@ function createGen2Client() {
 }
 
 /**
- * Azure Files에서 파일 목록 가져오기
+ * 재귀적으로 디렉터리를 탐색하여 모든 파일 찾기
  */
-async function getFilesFromAzureFiles() {
-  log('info', 'Listing files from Azure Files');
+async function walkDirectory(dirPath, basePath, fileList = []) {
+  const entries = await fs.readdir(dirPath, { withFileTypes: true });
 
-  const serviceClient = createFilesClient();
-  const shareClient = serviceClient.getShareClient(config.filesShareName);
-  const directoryClient = shareClient.getDirectoryClient(config.filesDirectory);
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name);
 
-  const files = [];
+    if (entry.isDirectory()) {
+      // 디렉터리면 재귀적으로 탐색
+      await walkDirectory(fullPath, basePath, fileList);
+    } else if (entry.isFile()) {
+      // 파일이면 상대 경로와 함께 목록에 추가
+      const stat = await fs.stat(fullPath);
+      const relativePath = path.relative(basePath, fullPath);
+
+      fileList.push({
+        fullPath: fullPath,
+        relativePath: relativePath,
+        size: stat.size,
+      });
+    }
+  }
+
+  return fileList;
+}
+
+/**
+ * NetApp Files에서 파일 목록 가져오기 (재귀적 스캔)
+ */
+async function getFilesFromNetApp() {
+  log('info', 'Listing files from NetApp Files recursively', { path: config.netappMountPath });
 
   try {
-    for await (const item of directoryClient.listFilesAndDirectories()) {
-      if (item.kind === 'file') {
-        files.push({
-          name: item.name,
-          size: item.properties?.contentLength || 0,
-        });
-      }
-    }
+    const files = await walkDirectory(config.netappMountPath, config.netappMountPath);
 
-    log('info', 'Files listed from Azure Files', {
+    log('info', 'Files listed from NetApp Files', {
       count: files.length,
       totalSize: files.reduce((sum, f) => sum + f.size, 0),
     });
+
     return files;
   } catch (error) {
-    log('error', 'Failed to list files from Azure Files', { error: error.message });
+    log('error', 'Failed to list files from NetApp Files', {
+      error: error.message,
+      path: config.netappMountPath
+    });
     throw error;
   }
 }
 
 /**
- * Azure Data Lake Gen2에서 파일 목록 가져오기
+ * Azure Data Lake Gen2에서 파일 목록 가져오기 (상대 경로로)
  */
 async function getFilesFromGen2() {
   log('info', 'Listing files from Azure Data Lake Gen2');
@@ -197,11 +202,13 @@ async function getFilesFromGen2() {
   const files = [];
 
   try {
-    for await (const path of fileSystemClient.listPaths({ path: config.gen2TargetPath })) {
-      if (!path.isDirectory) {
-        // 전체 경로에서 파일 이름만 추출
-        const fileName = path.name.split('/').pop();
-        files.push(fileName);
+    for await (const item of fileSystemClient.listPaths({ path: config.gen2TargetPath, recursive: true })) {
+      if (!item.isDirectory) {
+        // Gen2 target path 기준 상대 경로 추출
+        const relativePath = item.name.startsWith(config.gen2TargetPath + '/')
+          ? item.name.substring(config.gen2TargetPath.length + 1)
+          : item.name;
+        files.push(relativePath);
       }
     }
 
@@ -218,17 +225,12 @@ async function getFilesFromGen2() {
 }
 
 /**
- * Azure Files에서 Gen2로 파일 스트리밍 복사 (메모리 효율적)
+ * NetApp Files에서 Gen2로 파일 스트리밍 복사 (디렉터리 구조 유지)
  */
-async function streamFileFromFilesToGen2(fileInfo) {
-  const { name: fileName, size: fileSize } = fileInfo;
+async function streamFileFromNetAppToGen2(fileInfo) {
+  const { fullPath, relativePath, size: fileSize } = fileInfo;
 
-  log('info', 'Starting file sync', { fileName, fileSize });
-
-  const filesServiceClient = createFilesClient();
-  const filesShareClient = filesServiceClient.getShareClient(config.filesShareName);
-  const filesDirectoryClient = filesShareClient.getDirectoryClient(config.filesDirectory);
-  const fileClient = filesDirectoryClient.getFileClient(fileName);
+  log('info', 'Starting file sync', { relativePath, fileSize, sourcePath: fullPath });
 
   const gen2ServiceClient = createGen2Client();
   const fileSystemClient = gen2ServiceClient.getFileSystemClient(config.gen2FileSystem);
@@ -236,77 +238,69 @@ async function streamFileFromFilesToGen2(fileInfo) {
   // 파일 시스템이 없으면 생성
   await fileSystemClient.createIfNotExists();
 
-  const targetFilePath = `${config.gen2TargetPath}/${fileName}`;
+  // 상대 경로를 유지하여 Gen2 경로 생성
+  const targetFilePath = `${config.gen2TargetPath}/${relativePath}`;
   const gen2FileClient = fileSystemClient.getFileClient(targetFilePath);
 
   try {
     // Gen2 파일 생성
     await gen2FileClient.create();
 
-    // 스트리밍 다운로드 및 업로드 (청크 단위)
+    // 파일을 청크 단위로 읽고 업로드
+    const fileHandle = await fs.open(fullPath, 'r');
     let offset = 0;
     let uploadedBytes = 0;
     const chunkSize = config.chunkSize;
+    const buffer = Buffer.allocUnsafe(chunkSize);
 
-    while (offset < fileSize) {
-      const count = Math.min(chunkSize, fileSize - offset);
+    try {
+      while (offset < fileSize) {
+        const bytesToRead = Math.min(chunkSize, fileSize - offset);
+        const { bytesRead } = await fileHandle.read(buffer, 0, bytesToRead, offset);
 
-      // 청크 다운로드
-      const downloadResponse = await fileClient.download(offset, count);
-      const chunkBuffer = await streamToBuffer(downloadResponse.readableStreamBody);
+        if (bytesRead > 0) {
+          const chunkData = buffer.slice(0, bytesRead);
+          await gen2FileClient.append(chunkData, offset, bytesRead);
 
-      // 청크 업로드
-      await gen2FileClient.append(chunkBuffer, offset, chunkBuffer.length);
+          offset += bytesRead;
+          uploadedBytes += bytesRead;
 
-      offset += chunkBuffer.length;
-      uploadedBytes += chunkBuffer.length;
-
-      // 진행률 로그 (10% 단위로만 출력)
-      const progress = Math.floor((uploadedBytes / fileSize) * 100);
-      if (progress % 10 === 0 && uploadedBytes < fileSize) {
-        log('info', 'File sync progress', {
-          fileName,
-          progress: `${progress}%`,
-          uploadedBytes,
-          totalBytes: fileSize,
-        });
+          // 진행률 로그 (10% 단위)
+          const progress = Math.floor((uploadedBytes / fileSize) * 100);
+          if (progress % 10 === 0 && uploadedBytes < fileSize) {
+            log('info', 'File sync progress', {
+              relativePath,
+              progress: `${progress}%`,
+              uploadedBytes,
+              totalBytes: fileSize,
+            });
+          }
+        } else {
+          break;
+        }
       }
+
+      // 업로드 완료
+      await gen2FileClient.flush(fileSize);
+
+      log('info', 'File sync completed', {
+        relativePath,
+        size: fileSize,
+        targetPath: targetFilePath,
+      });
+
+      return { relativePath, size: fileSize };
+    } finally {
+      await fileHandle.close();
     }
-
-    // 업로드 완료
-    await gen2FileClient.flush(fileSize);
-
-    log('info', 'File sync completed', {
-      fileName,
-      size: fileSize,
-      targetPath: targetFilePath,
-    });
-
-    return { fileName, size: fileSize };
   } catch (error) {
     log('error', 'File sync failed', {
-      fileName,
+      relativePath,
       error: error.message,
       stack: error.stack,
     });
     throw error;
   }
-}
-
-/**
- * Stream을 Buffer로 변환
- */
-async function streamToBuffer(readableStream) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    readableStream.on('data', (data) => {
-      chunks.push(data instanceof Buffer ? data : Buffer.from(data));
-    });
-    readableStream.on('end', () => {
-      resolve(Buffer.concat(chunks));
-    });
-    readableStream.on('error', reject);
-  });
 }
 
 /**
@@ -317,10 +311,7 @@ async function syncLogs() {
 
   log('info', 'Sync job started', {
     config: {
-      filesAccount: config.filesStorageAccount,
-      filesShare: config.filesShareName,
-      filesDirectory: config.filesDirectory || '(root)',
-      filesAuth: 'Connection String',
+      netappMountPath: config.netappMountPath,
       gen2Account: config.gen2StorageAccount,
       gen2FileSystem: config.gen2FileSystem,
       gen2TargetPath: config.gen2TargetPath,
@@ -334,14 +325,14 @@ async function syncLogs() {
 
   try {
     // 1. 양쪽에서 파일 목록 가져오기
-    const [filesInAzureFiles, filesInGen2] = await Promise.all([
-      retryWithBackoff(() => getFilesFromAzureFiles(), 'list-azure-files'),
+    const [filesInNetApp, filesInGen2] = await Promise.all([
+      retryWithBackoff(() => getFilesFromNetApp(), 'list-netapp-files'),
       retryWithBackoff(() => getFilesFromGen2(), 'list-gen2'),
     ]);
 
-    // 2. Gen2에 없는 파일 찾기
-    const gen2FileNames = new Set(filesInGen2);
-    const filesToSync = filesInAzureFiles.filter(file => !gen2FileNames.has(file.name));
+    // 2. Gen2에 없는 파일 찾기 (상대 경로로 비교)
+    const gen2FileSet = new Set(filesInGen2);
+    const filesToSync = filesInNetApp.filter(file => !gen2FileSet.has(file.relativePath));
 
     stats.totalFiles = filesToSync.length;
 
@@ -364,7 +355,7 @@ async function syncLogs() {
         checkCircuitBreaker();
 
         log('info', 'Processing file', {
-          fileName: fileInfo.name,
+          relativePath: fileInfo.relativePath,
           progress: `${index + 1}/${filesToSync.length}`,
           size: fileInfo.size,
         });
@@ -372,23 +363,23 @@ async function syncLogs() {
         try {
           // 재시도 로직 적용
           const result = await retryWithBackoff(
-            () => streamFileFromFilesToGen2(fileInfo),
-            fileInfo.name
+            () => streamFileFromNetAppToGen2(fileInfo),
+            fileInfo.relativePath
           );
 
           stats.successCount++;
           stats.totalBytes += result.size;
 
-          return { success: true, fileName: fileInfo.name, size: result.size };
+          return { success: true, relativePath: fileInfo.relativePath, size: result.size };
         } catch (error) {
           stats.failCount++;
           stats.failures.push({
-            fileName: fileInfo.name,
+            relativePath: fileInfo.relativePath,
             error: error.message,
             timestamp: new Date().toISOString(),
           });
 
-          return { success: false, fileName: fileInfo.name, error: error.message };
+          return { success: false, relativePath: fileInfo.relativePath, error: error.message };
         }
       })
     );

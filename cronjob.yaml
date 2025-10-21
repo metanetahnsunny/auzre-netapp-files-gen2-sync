@@ -21,16 +21,12 @@ spec:
           serviceAccountName: azure-log-sync-sa
           containers:
           - name: log-sync
-            image: ldapacr.azurecr.io/azure-log-sync:latest
+            image: ldapacr.azurecr.io/azure-log-sync:v3.0.0
             imagePullPolicy: Always
             env:
-            # Azure Files 설정
-            - name: AZURE_FILES_ACCOUNT_NAME
-              value: "stlogfiles1760422930"
-            - name: AZURE_FILES_SHARE_NAME
-              value: "logs"
-            - name: AZURE_FILES_DIRECTORY
-              value: ""  # 루트 디렉토리, 하위 경로를 사용하려면 "path/to/logs" 형식으로 지정
+            # NetApp Files 설정
+            - name: NETAPP_MOUNT_PATH
+              value: "/mnt/netapp-logs"
 
             # Azure Data Lake Gen2 설정
             - name: AZURE_GEN2_ACCOUNT_NAME
@@ -41,13 +37,6 @@ spec:
               value: "logs"
 
             # 인증 설정
-            # Azure Files: Connection String (MI 지원 제한)
-            - name: AZURE_FILES_CONNECTION_STRING
-              valueFrom:
-                secretKeyRef:
-                  name: azure-storage-secrets
-                  key: files-connection-string
-
             # Gen2: Managed Identity 사용 (기본값 true)
             - name: GEN2_USE_MANAGED_IDENTITY
               value: "true"
@@ -69,6 +58,10 @@ spec:
             - name: CIRCUIT_BREAKER_THRESHOLD
               value: "10"  # 연속 실패 임계값
 
+            volumeMounts:
+            - name: netapp-logs
+              mountPath: /mnt/netapp-logs
+
             resources:
               requests:
                 memory: "256Mi"  # 스트리밍 방식이지만 여유 있게
@@ -76,6 +69,11 @@ spec:
               limits:
                 memory: "512Mi"  # 대용량 파일 처리 대비
                 cpu: "500m"
+
+          volumes:
+          - name: netapp-logs
+            persistentVolumeClaim:
+              claimName: netapp-logs-pvc
 ---
 apiVersion: v1
 kind: ServiceAccount
